@@ -20,13 +20,27 @@ from . import BaseService, service
 log = logging.getLogger("auth-proxy.sudo")
 
 SUDO_BINARIES = {"sudo", "/usr/bin/sudo", "/bin/sudo"}
-SUDO_OPTIONS_WITH_VALUE = {"-A", "-b", "-C", "-c", "-D", "-g", "-h", "-p", "-R", "-r", "-T", "-t", "-U", "-u"}
+# Support an explicit command-execution subset; unknown or combined options are
+# rejected rather than guessed, because validation must identify sudo's command.
+SUDO_OPTIONS_WITH_VALUE = {
+    "-C", "-D", "-g", "-p", "-R", "-r", "-T", "-t", "-u",
+    "--close-from", "--chdir", "--group", "--prompt", "--chroot",
+    "--role", "--command-timeout", "--type", "--user",
+}
+SUDO_FLAG_OPTIONS = {
+    "-A", "-b", "-E", "-H", "-k", "-n", "-P", "-S",
+    "--askpass", "--background", "--preserve-env", "--set-home",
+    "--reset-timestamp", "--non-interactive", "--preserve-groups", "--stdin",
+}
+SUDO_FORBIDDEN_OPTIONS = {
+    "-s", "-i", "-e", "--shell", "--login", "--edit",
+}
 DEFAULT_DENIED_COMMANDS = {
     "bash", "dash", "fish", "ksh", "sh", "tcsh", "zsh",
     "vi", "vim", "nvim", "nano", "emacs", "ed", "ex",
     "less", "more", "man", "view", "find", "xargs",
     "python", "python3", "perl", "ruby", "node", "php", "lua",
-    "env", "script", "screen", "tmux", "su", "sudoedit",
+    "env", "script", "screen", "tmux", "su", "sudo", "sudoedit",
 }
 
 
@@ -111,16 +125,25 @@ def _sudo_target_index(argv: list[str]) -> int:
             return i + 1
         if not arg.startswith("-") or arg == "-":
             return i
+        if arg in SUDO_FORBIDDEN_OPTIONS:
+            raise ValueError("sudo shell/login/editor modes are not supported")
         if arg in SUDO_OPTIONS_WITH_VALUE:
+            if i + 1 >= len(argv) or not argv[i + 1]:
+                raise ValueError(f"sudo option '{arg}' requires a value")
             i += 2
             continue
-        if any(arg.startswith(f"{opt}=") for opt in SUDO_OPTIONS_WITH_VALUE):
+        if arg in SUDO_FLAG_OPTIONS:
             i += 1
             continue
-        # Sudo also accepts combined short options. If one of the known options
-        # that takes a value is combined with the value (e.g. -uroot), it does
-        # not consume the next argument. Unknown/flag options are skipped.
-        i += 1
+        # Long --option=value forms are unambiguous. Do not guess the meaning
+        # of combined short options such as -nuroot or unknown future flags.
+        option, separator, value = arg.partition("=")
+        if separator and option.startswith("--") and option in SUDO_OPTIONS_WITH_VALUE:
+            if not value:
+                raise ValueError(f"sudo option '{option}' requires a value")
+            i += 1
+            continue
+        raise ValueError(f"Unsupported sudo option: '{arg}'")
     return len(argv)
 
 
@@ -146,7 +169,13 @@ def _validate_argv(argv: list[str], config: dict | None = None) -> None:
     if target_i >= len(argv):
         raise ValueError("'command' must include a command for sudo to run")
 
+    # Sudo accepts NAME=value before the executable. Reject these instead of
+    # accidentally validating the assignment as the command and missing a shell.
+    if "=" in argv[target_i]:
+        raise ValueError("sudo environment assignments are not supported")
     target_cmd = _basename(argv[target_i])
+    if target_cmd in {"sudo", "sudoedit"}:
+        raise ValueError(f"Nested sudo command '{target_cmd}' is not supported")
     svc = _service_config(config or {})
     allowed = _list_from_config(svc.get("allowed_commands"), default=None)
     denied = _list_from_config(svc.get("denied_commands"), default=DEFAULT_DENIED_COMMANDS)
@@ -232,8 +261,13 @@ class SudoService(BaseService):
                 timeout=timeout,
             )
         except subprocess.TimeoutExpired as e:
+            # TimeoutExpired can contain bytes even with text=True.
             stdout = e.stdout or ""
             stderr = e.stderr or ""
+            if isinstance(stdout, bytes):
+                stdout = stdout.decode("utf-8", errors="replace")
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode("utf-8", errors="replace")
             output = (stdout + ("\n" if stdout and stderr else "") + stderr).strip()
             if output:
                 output += "\n"
