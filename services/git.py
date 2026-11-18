@@ -321,7 +321,7 @@ class GitService(BaseService):
 
         # 3. Create the bundle
         bundle_id = secrets.token_hex(8)
-        fd, bundle_path = tempfile.mkstemp(prefix=f"gate-bundle-{bundle_id}-", suffix=".bundle")
+        fd, bundle_path = tempfile.mkstemp(prefix=f"gate-bundle-{bundle_id}-", suffix=".bundle", dir=cache_dir)
         os.close(fd)
 
         try:

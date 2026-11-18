@@ -36,6 +36,17 @@ class MaintenanceTests(unittest.TestCase):
             asyncio.run(server.handle_tg_callback(update, None))
             approve.assert_not_called()
 
+    def test_late_denial_cannot_override_approved_or_running_request(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = server.RequestStore(Path(tmp) / 'queue.db')
+            row = store.create('git', 'clear-cache', {})
+            self.assertTrue(store.approve(row['id'], 'first-approver'))
+            self.assertFalse(store.deny(row['id'], 'late-denier'))
+            self.assertEqual(store.get(row['id'])['status'], 'approved')
+            store.claim_next_approved()
+            self.assertFalse(store.deny(row['id'], 'late-denier'))
+            self.assertEqual(store.get(row['id'])['status'], 'running')
+
     def test_bare_cache_refreshes_and_unchanged_fetch_still_produces_valid_bundle(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / 'source'

@@ -67,7 +67,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("auth-proxy")
 
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.4.1"
 
 # ── Config Loading ───────────────────────────────────────────────────────────
 CONFIG_PATH = Path(__file__).parent.resolve() / "config.yaml"
@@ -272,7 +272,17 @@ class RequestStore:
 
     def deny(self, req_id: str, approved_by: str = "") -> bool:
         result = {"success": False, "output": "Request denied by user", "exit_code": -1, "approved": False}
-        return self.finish(req_id, "denied", result, approved_by=approved_by)
+        now = _now()
+        with self._lock, self._connect() as con:
+            cur = con.execute(
+                "UPDATE requests SET status = 'denied', result_json = ?, approved_by = ?, updated_at = ? "
+                "WHERE id = ? AND status = 'pending' AND expires_at > ?",
+                (json.dumps(result), approved_by, now, req_id, now),
+            )
+            ok = cur.rowcount == 1
+        if ok:
+            self._notify(req_id)
+        return ok
 
     def cancel(self, req_id: str, reason: str = "Request cancelled") -> bool:
         result = {"success": False, "output": reason, "exit_code": -1, "approved": False}

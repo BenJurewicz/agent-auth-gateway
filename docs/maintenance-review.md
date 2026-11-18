@@ -25,6 +25,7 @@ The old workspace checkout's uncommitted Calendar deprecation edits remain untou
 - Use real installed FastAPI/Pydantic/Telegram dependencies in tests; fake framework
   modules previously concealed API compatibility failures.
 - Disabled services are rejected on submission and execution.
+- Concurrent late denials cannot overwrite an already-approved/running request.
 - Telegram callbacks fail closed with an empty allowlist and ignore unknown actions.
 - Requests using the example placeholder API token are rejected.
 - Running subprocesses cannot actually be cancelled: return conflict instead of
