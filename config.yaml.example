@@ -88,6 +88,25 @@ services:
     # Timeout for the remote sudo command (seconds)
     timeout: 300
 
+  # ── Proxmox: opt in only after completing docs/proxmox.md setup ─────────
+  proxmox:
+    enabled: false
+    node: "pve"  # Must be the node reached by host below.
+    host: "proxmox.example.lan"
+    user: "root"
+    port: 22
+    ssh_key_path: "/etc/auth-gateway/ssh/proxmox_ed25519"
+    known_hosts_path: "/etc/auth-gateway/ssh/proxmox_known_hosts"
+    # Public key file ON THE PROXMOX HOST, not the gateway.
+    ssh_public_key_path: "/root/auth-gateway-guest.pub"
+    template_storages: ["local"]
+    storage: "local-lvm"
+    bridge: "vmbr0"
+    registry_path: "/var/lib/auth-gateway/proxmox-ownership.json"
+    # Pin each created guest SSH address and verified fingerprint before exec.
+    # See docs/proxmox.md for the containers.<vmid> SSH mapping.
+    containers: {}
+
   # ── Google Calendar (future) ──────────────────────────────────────────
   # calendar:
   #   enabled: false
