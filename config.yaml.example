@@ -33,7 +33,21 @@ approval:
   # Optional SQLite path. Default: ./auth-proxy-requests.sqlite3
   db_path: ""
   # First matching rule wins; no match keeps normal manual approval.
-  auto_approve: []
+  auto_approve:
+    - id: github-private-repositories
+      service: github
+      action: create-repo
+      reason: Creating a private repository
+      when:
+        facts:
+          private: true
+    - id: github-private-pull-requests
+      service: github
+      action: create-pr
+      reason: Creating a pull request in a gateway-verified private repository
+      when:
+        facts:
+          repository_private: true
 
 services:
   # ── Git / GitHub ──────────────────────────────────────────────────────
@@ -81,4 +95,4 @@ services:
   #   calendar_id: "your-calendar-id@group.calendar.google.com"
 
 # Conditional rules live under approval.auto_approve (see docs/approval-policy.md).
-# No rules are enabled by default in this feature-only configuration.
+# The two GitHub rules above are enabled in this example; existing live config is not changed.

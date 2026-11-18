@@ -1,32 +1,32 @@
 # Private GitHub auto-approvals
 
 Depends on the general conditional auto-approval feature. Add these rules to the
-gateway configuration's top-level `auto_approve` list and reload/restart the
+gateway configuration's `approval.auto_approve` list and reload/restart the
 gateway using your normal configuration deployment procedure:
 
 ```yaml
-auto_approve:
-  - id: github-private-repositories
-    service: github
-    action: create-repo
-    reason: Creating a private repository
-    when:
-      facts:
-        private: true
-  - id: github-private-pull-requests
-    service: github
-    action: create-pr
-    reason: Creating a pull request in a verified private repository
-    when:
-      facts:
-        repository_private: true
+approval:
+  auto_approve:
+    - id: github-private-repositories
+      service: github
+      action: create-repo
+      reason: Creating a private repository
+      when:
+        facts:
+          private: true
+    - id: github-private-pull-requests
+      service: github
+      action: create-pr
+      reason: Creating a pull request in a verified private repository
+      when:
+        facts:
+          repository_private: true
 ```
 
 These rules do not approve public repository creation or pull requests targeting
 public repositories. Unmatched requests retain normal Telegram approval. Each
 auto-approval uses the general policy engine's Telegram notification and audit
-record, including the matched rule and reason. Existing read-only `list-repos`
-behavior is unchanged.
+record, including the matched rule and reason. Existing read-only `list-repos` still skips manual approval, now with an auto-approval notice.
 
 ## Trusted facts
 
