@@ -232,7 +232,8 @@ class ProxmoxService(BaseService):
     def approval_text(cls, action, data, request_id):
         plan = data.get("_proxmox_plan")
         if not cls.requires_approval(action):
-            cls.validate(action, data)
+            # This metadata is server-added for automatic-notification rendering.
+            cls.validate(action, {k: v for k, v in data.items() if k != "_auto_approval"})
             context = ""
             if action == "info":
                 context = f"\nContainer VMID: {data['vmid']} (gateway-owned only)"

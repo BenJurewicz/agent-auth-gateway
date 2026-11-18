@@ -40,7 +40,7 @@ class ProxmoxTests(unittest.TestCase):
     def test_readonly_actions_have_meaningful_notification_context(self):
         for action in ["templates", "resources", "info"]:
             data = {"vmid": 120} if action == "info" else {}
-            text = Service.approval_text(action, data | {"_proxmox_plan": None}, "request-123")
+            text = Service.approval_text(action, data | {"_proxmox_plan": None, "_auto_approval": {"reason": "read-only"}}, "request-123")
             self.assertIn(action, text)
             self.assertIn("read-only", text)
             self.assertNotIn("manual approval required", text)
