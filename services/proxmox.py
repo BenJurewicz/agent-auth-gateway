@@ -14,6 +14,7 @@ import tempfile
 import uuid
 import unicodedata
 from contextlib import contextmanager
+from urllib.parse import unquote
 
 from . import BaseService, service
 
@@ -102,7 +103,7 @@ def _owned(svc, vmid):
         record = dict(record)
     raw = _run(svc, ["pct", "config", str(vmid)])
     values = dict(line.split(": ", 1) for line in raw.splitlines() if ": " in line)
-    if values.get("unprivileged") != "1" or values.get("description") != record["marker"]:
+    if values.get("unprivileged") != "1" or unquote(values.get("description", "")) != record["marker"]:
         raise ValueError("Container ownership marker or unprivileged status changed")
     return record
 

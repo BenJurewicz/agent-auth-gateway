@@ -122,6 +122,18 @@ class ProxmoxTests(unittest.TestCase):
                     Service.prepare_request(action, data, self.config)
             run.assert_not_called()
 
+    def test_percent_encoded_proxmox_description_matches_owned_marker(self):
+        self.owned()
+        raw = "unprivileged: 1\ndescription: auth-gateway%3A123\n"
+        with patch("services.proxmox._run", return_value=raw):
+            prepared = Service.prepare_request("start", {"vmid": 120}, self.config)
+        self.assertEqual(prepared["_proxmox_plan"]["argv"], ["pct", "start", "120"])
+        # Decode once only: a different marker cannot masquerade as the expected
+        # marker through a second layer of percent encoding.
+        with patch("services.proxmox._run", return_value=raw.replace("%3A", "%253A")):
+            with self.assertRaisesRegex(ValueError, "ownership marker"):
+                Service.prepare_request("start", {"vmid": 120}, self.config)
+
     def test_reused_vmid_or_privileged_container_is_rejected(self):
         self.owned()
         for raw in ["unprivileged: 0\ndescription: auth-gateway:123\n",

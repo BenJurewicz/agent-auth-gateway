@@ -23,7 +23,9 @@ deploy anything; each subsequent start/deployment command needs its own approval
    reads that file remotely. Keep the guest private key on the gateway.
 5. Download chosen LXC templates yourself using the Proxmox UI/administrator
    tools. Check template and disk storage names, bridge, DHCP availability, and
-   resource capacity. No template download action exists in this service.
+   resource capacity. The configured `node` **must identify the same node as**
+   the SSH `host`: inventory uses the node API path while `pct` executes locally
+   on that host. No template download action exists in this service.
 6. Configure a writable private gateway ownership registry path and back it up.
    Do not share it between independent gateway processes on different machines.
 7. After an approved creation, approve `start`. Discover its DHCP address with
