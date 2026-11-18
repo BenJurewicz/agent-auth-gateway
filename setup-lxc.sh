@@ -35,7 +35,7 @@ echo "[2/5] Setting up Python virtual environment..."
 python3 -m venv "${INSTALL_DIR}/venv"
 source "${INSTALL_DIR}/venv/bin/activate"
 pip install --quiet --upgrade pip
-pip install --quiet fastapi uvicorn[standard] pyyaml python-telegram-bot pydantic
+pip install --quiet -r "${SCRIPT_DIR}/requirements.txt"
 deactivate
 echo "  ✓ Done"
 
@@ -43,6 +43,7 @@ echo "  ✓ Done"
 echo "[3/5] Copying proxy files to ${INSTALL_DIR}..."
 mkdir -p "${INSTALL_DIR}/services"
 cp "${SCRIPT_DIR}/auth-proxy-server.py" "${INSTALL_DIR}/"
+cp "${SCRIPT_DIR}/requirements.txt" "${INSTALL_DIR}/"
 cp -r "${SCRIPT_DIR}/services" "${INSTALL_DIR}/"
 cp "${SCRIPT_DIR}/config.yaml.example" "${INSTALL_DIR}/config.yaml.example"
 if [ ! -f "${INSTALL_DIR}/config.yaml" ]; then

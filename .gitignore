@@ -1,1 +1,7 @@
-__pycache__
+__pycache__/
+*.py[cod]
+.venv/
+config.yaml
+*.sqlite3*
+request-artifacts/
+.ruff_cache/
