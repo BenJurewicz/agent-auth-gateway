@@ -73,6 +73,26 @@ class BaseService:
         return True
 
     @classmethod
+    def prepare_request(cls, action: str, data: dict, config: dict) -> dict:
+        """Canonicalize/freeze operator-controlled execution data before approval."""
+        return dict(data)
+
+    @classmethod
+    def must_require_approval(cls, action: str) -> bool:
+        """Non-overridable by policy/global auto mode for sensitive actions."""
+        return False
+
+    @classmethod
+    def policy_context(cls, action: str, data: dict, config: dict) -> dict:
+        """Return gateway-verified facts, never client-supplied assertions."""
+        return {}
+
+    @classmethod
+    def revalidate_auto_approval(cls, action: str, data: dict, config: dict, decision: dict) -> None:
+        """Fail execution if an external fact used for approval is no longer true."""
+        return None
+
+    @classmethod
     def redact_request_data(cls, action: str, data: dict) -> dict:
         """Return a safe-to-display copy of queued request data.
 
@@ -82,7 +102,9 @@ class BaseService:
         redacted = {}
         sensitive_markers = ("token", "secret", "password", "key", "credential", "bundle_b64")
         for key, value in (data or {}).items():
-            if any(marker in key.lower() for marker in sensitive_markers):
+            if key == "_auto_approval":
+                redacted[key] = {k: value[k] for k in ("rule", "reason") if k in value}
+            elif any(marker in key.lower() for marker in sensitive_markers):
                 redacted[key] = f"<redacted {len(str(value))} chars>"
             else:
                 redacted[key] = value
