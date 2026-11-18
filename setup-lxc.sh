@@ -2,7 +2,7 @@
 # ──────────────────────────────────────────────────────────────────────────────
 # Auth Proxy — LXC Container Setup Script
 #
-# Run this inside a fresh Proxmox LXC container (Ubuntu 22.04+ / Debian 12+)
+# Run this inside a fresh Proxmox LXC container (Ubuntu 24.04+ / Debian 12+, Python 3.11+)
 # to install dependencies and configure the auth-proxy service.
 #
 # Usage:

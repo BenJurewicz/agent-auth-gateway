@@ -263,7 +263,7 @@ services:
 |------------|-------------------------------------------------------------|
 | `telegram` | Sends approval via Telegram with inline buttons (default)   |
 | `console`  | Prompts for approval on stdin (useful for testing)          |
-| `auto`     | Auto-approves all requests (⚠️ only for trusted environments) |
+| `auto`     | Auto-approves eligible actions with Telegram notices; mandatory-manual actions still prompt |
 
 ### Getting Your Telegram User ID
 
@@ -489,7 +489,7 @@ Content-Type: application/json
 ```json
 {
   "status": "ok",
-  "version": "1.4.0",
+  "version": "1.6.0",
   "pending_requests": 0,
   "request_ttl": 14400,
   "approval_timeout": 300,
@@ -524,7 +524,7 @@ Adding a new service is a single file:
 2. Import `BaseService` and `service` from `services`
 3. Subclass `BaseService` and implement the three required methods
 4. Decorate with `@service("your-service-name")`
-5. Restart the proxy
+5. Import the module in `services/__init__.py`, then restart the proxy
 
 Example skeleton:
 
@@ -552,7 +552,8 @@ class MyService(BaseService):
         return f"🔐 *MyService — {action}*\n`{request_id[:16]}…`"
 ```
 
-No other files need changes. The service registers automatically on import.
+The decorator registers the class when its module is imported; add that import
+to `services/__init__.py`. New policy hooks are optional; see docs/approval-policy.md.
 
 ## Development
 
@@ -560,7 +561,8 @@ No other files need changes. The service registers automatically on import.
 # Install
 pip install -r requirements.txt
 
-# Run in auto-approve mode (no Telegram needed)
+# Start a separate development config; use approval.mode: console for manual
+# tests without a Telegram bot. Automatic actions always require bot notices.
 AUTH_PROXY_TOKEN=test-token python auth-proxy-server.py
 
 # Test with client
