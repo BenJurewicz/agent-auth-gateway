@@ -231,6 +231,13 @@ class ProxmoxService(BaseService):
     @classmethod
     def approval_text(cls, action, data, request_id):
         plan = data.get("_proxmox_plan")
+        if not cls.requires_approval(action):
+            cls.validate(action, data)
+            context = ""
+            if action == "info":
+                context = f"\nContainer VMID: {data['vmid']} (gateway-owned only)"
+            return (f"Proxmox — {action} (read-only)\nRequest: {request_id}{context}\n"
+                    "Inventory/status only; no containers or templates are changed.")
         if not isinstance(plan, dict):
             raise ValueError("Proxmox approval requires a prepared execution plan")
         # All untrusted display strings are JSON quoted; prevent Telegram fence escapes.

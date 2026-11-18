@@ -37,6 +37,22 @@ class ProxmoxTests(unittest.TestCase):
             self.assertTrue(Service.must_require_approval(action))
         self.assertFalse(Service.requires_approval("templates"))
 
+    def test_readonly_actions_have_meaningful_notification_context(self):
+        for action in ["templates", "resources", "info"]:
+            data = {"vmid": 120} if action == "info" else {}
+            text = Service.approval_text(action, data | {"_proxmox_plan": None}, "request-123")
+            self.assertIn(action, text)
+            self.assertIn("read-only", text)
+            self.assertNotIn("manual approval required", text)
+            self.assertIn("no containers or templates are changed", text)
+            if action == "info":
+                self.assertIn("120", text)
+
+    def test_mutation_notification_still_requires_frozen_plan(self):
+        for action in ["create", "start", "exec"]:
+            with self.assertRaisesRegex(ValueError, "prepared execution plan"):
+                Service.approval_text(action, {"vmid": 120}, "request-123")
+
     def test_client_cannot_inject_plan_or_privileged_arguments(self):
         for extra in [{"_proxmox_plan": {}}, {"unprivileged": False}, {"host": "evil"}, {"start": True}]:
             with self.assertRaises(ValueError):
