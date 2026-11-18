@@ -73,8 +73,9 @@ flags, and container deletion are deliberately not exposed.
 
 ## Request data
 
-Use the normal authenticated `/request` endpoint with service `proxmox`.
-The transport adds `service` and `action`; examples below show the action data.
+Use the normal authenticated `/gate/proxmox/<action>` endpoint.
+The JSON transport body contains `params`, `details`, and `async_request`;
+examples below show the `params` object.
 
 - `templates`: `{}` — lists downloaded templates in allowed template storages.
 - `resources`: `{}` — returns Proxmox node status/capacity.
@@ -90,6 +91,22 @@ The transport adds `service` and `action`; examples below show the action data.
 
 An optional `details` string is shown to the approver. All other unknown input
 fields are rejected; CPU/memory/disk and VMID must be genuine JSON integers.
+
+CLI examples (credentials come from the normal auth proxy environment):
+
+```bash
+python auth-proxy-client.py proxmox-templates
+python auth-proxy-client.py proxmox-resources
+python auth-proxy-client.py proxmox-create --vmid 120 --hostname web --template local:vztmpl/debian-12.tar.zst --cpus 2 --ram 2048 --disk 16 --details "Create project guest" --async
+python auth-proxy-client.py proxmox-start --vmid 120 --details "Start project guest" --async
+python auth-proxy-client.py proxmox-exec --vmid 120 --details "Check SSH" -- id
+```
+
+`--cores` aliases `--cpus`; `--memory` aliases `--ram`. Put CLI options before
+`--` for guest execution; everything after it is a literal remote argument.
+Control/format characters and backticks in guest arguments are rejected so the
+approval cannot conceal the actual command. Oversize approval messages are
+rejected before queueing instead of being truncated.
 
 ## Approval, inventory, and ownership guarantees
 

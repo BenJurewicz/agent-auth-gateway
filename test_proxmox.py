@@ -63,7 +63,7 @@ class ProxmoxTests(unittest.TestCase):
         self.assertIn("--unprivileged 1", plan["ssh_argv"][-1])
         self.assertIn("--start 0", plan["ssh_argv"][-1])
         self.assertIn(self.data["template"], Service.approval_text("create", data, "request-123"))
-        self.assertIn(plan["ssh_argv"][-1], Service.approval_text("create", data, "request-123").replace("'", "'"))
+        self.assertIn(plan["ssh_argv"][-1], Service.approval_text("create", data, "request-123"))
 
     def test_changed_plan_request_or_operator_target_requires_new_approval(self):
         original = self.prepared()
@@ -138,6 +138,19 @@ class ProxmoxTests(unittest.TestCase):
         with patch("services.proxmox._run") as run:
             self.assertFalse(Service.execute("exec", data, self.config)["success"])
             run.assert_not_called()
+
+    def test_misleading_control_characters_are_rejected(self):
+        for argument in ["hidden\rcommand", "\x1b[2J", "evil\u202ecmd", "`id`"]:
+            with self.assertRaises(ValueError):
+                Service.validate("exec", {"vmid": 120, "argv": ["echo", argument]})
+
+    def test_oversize_approval_is_rejected_before_queueing(self):
+        self.owned()
+        raw = "unprivileged: 1\ndescription: auth-gateway:123\n"
+        with patch("services.proxmox._run", return_value=raw):
+            with self.assertRaisesRegex(ValueError, "Telegram limit"):
+                Service.prepare_request("exec", {"vmid": 120, "argv": ["echo", "x" * 2500],
+                                                  "details": "x" * 1000}, self.config)
 
     def test_ssh_configuration_does_not_allow_option_injection(self):
         for field, bad in [("host", "-oProxyCommand=reboot"), ("user", "root;reboot"), ("port", True),

@@ -12,6 +12,7 @@ import shlex
 import subprocess
 import tempfile
 import uuid
+import unicodedata
 from contextlib import contextmanager
 
 from . import BaseService, service
@@ -154,7 +155,8 @@ class ProxmoxService(BaseService):
             allowed.add("argv")
             argv = data.get("argv")
             if (not isinstance(argv, list) or not argv or len(argv) > 128 or
-                    any(not isinstance(a, str) or "\x00" in a or "\n" in a or "`" in a for a in argv) or
+                    any(not isinstance(a, str) or "`" in a or
+                        any(unicodedata.category(c) in {"Cc", "Cf"} for c in a) for a in argv) or
                     not argv[0] or argv[0].startswith("-") or len(shlex.join(argv)) > 3000):
                 raise ValueError("argv must contain a command and at most 128 safe string arguments (max 3000 chars)")
         unknown = set(data) - allowed - {"_proxmox_plan"}
@@ -184,6 +186,8 @@ class ProxmoxService(BaseService):
             _owned(svc, data["vmid"])
         result = json.loads(json.dumps(data))
         result["_proxmox_plan"] = _plan(action, result, svc)
+        if cls.requires_approval(action):
+            cls.approval_text(action, result, "x" * 64)
         return result
 
     @classmethod
@@ -232,6 +236,9 @@ class ProxmoxService(BaseService):
         # All untrusted display strings are JSON quoted; prevent Telegram fence escapes.
         details = json.dumps({k: v for k, v in data.items() if not k.startswith("_")}, ensure_ascii=True).replace("`", "\\u0060")
         command = shlex.join(plan["ssh_argv"]).replace("`", "\\u0060")
-        return (f"🔐 Proxmox — {action} (manual approval required)\nRequest: {request_id}\n"
+        text = (f"🔐 Proxmox — {action} (manual approval required)\nRequest: {request_id}\n"
                 f"Container details: {details}\nExact gateway command:\n```\n{command}\n```\n"
                 "Unprivileged only; no template downloads. Creation does not start the container.")
+        if len(text) > 3900:
+            raise ValueError("Approval message exceeds Telegram limit; shorten command/details")
+        return text
