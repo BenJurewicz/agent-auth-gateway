@@ -265,26 +265,32 @@ class AuthProxyClient:
                 # Save the bundle's tip SHA before removing the bundle remote
                 bundle_tip = subprocess.run(
                     ["git", "rev-parse", f"refs/remotes/origin/{branch}"],
-                    cwd=target_dir, capture_output=True, text=True, timeout=10,
+                    cwd=target_dir, capture_output=True, text=True, timeout=10, check=True,
                 )
-                tip_sha = bundle_tip.stdout.strip() if bundle_tip.returncode == 0 else ""
+                tip_sha = bundle_tip.stdout.strip()
 
                 # Remove the bundle-based origin entirely, add the real GitHub URL
                 subprocess.run(
                     ["git", "remote", "remove", "origin"],
-                    cwd=target_dir, capture_output=True, timeout=10,
+                    cwd=target_dir, capture_output=True, text=True, timeout=10, check=True,
                 )
                 subprocess.run(
                     ["git", "remote", "add", "origin", repo],
-                    cwd=target_dir, capture_output=True, timeout=10,
+                    cwd=target_dir, capture_output=True, text=True, timeout=10, check=True,
                 )
 
                 # Restore the tracking ref under the new origin
                 if tip_sha:
                     subprocess.run(
                         ["git", "update-ref", f"refs/remotes/origin/{branch}", tip_sha],
-                        cwd=target_dir, capture_output=True, timeout=10,
+                        cwd=target_dir, capture_output=True, text=True, timeout=10, check=True,
                     )
+                # Removing the temporary origin also removes branch upstream
+                # configuration. Restore it only after the real remote and ref.
+                subprocess.run(
+                    ["git", "branch", f"--set-upstream-to=origin/{branch}", branch],
+                    cwd=target_dir, capture_output=True, text=True, timeout=10, check=True,
+                )
 
                 return {
                     "success": True,
@@ -330,6 +336,10 @@ class AuthProxyClient:
                     "target_dir": target_dir,
                 }
 
+        except subprocess.CalledProcessError as e:
+            detail = (e.stderr or e.stdout or str(e)).strip()
+            return {"success": False, "output": f"Local git setup failed: {detail}",
+                    "exit_code": e.returncode, "target_dir": target_dir}
         except subprocess.TimeoutExpired:
             return {"success": False, "output": "Local git operation timed out", "exit_code": -1, "target_dir": target_dir}
         except Exception as e:
