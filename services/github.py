@@ -341,7 +341,7 @@ class GitHubService(BaseService):
                 "🔐 *Auth Proxy — Create GitHub Repository*",
                 f"`{request_id[:16]}…`",
                 "",
-                f"📋 *Action:* `create-repo`",
+                "📋 *Action:* `create-repo`",
                 f"📦 *Name:* {_md_code(data.get('name'))}",
                 f"🔒 *Visibility:* {'Private' if _as_bool(data.get('private'), default=True) else 'Public'}",
             ]
@@ -356,7 +356,7 @@ class GitHubService(BaseService):
                 "🔐 *Auth Proxy — Create Pull Request*",
                 f"`{request_id[:16]}…`",
                 "",
-                f"📋 *Action:* `create-pr`",
+                "📋 *Action:* `create-pr`",
                 f"📦 *Repo:* {_md_code(data.get('owner'))}/{_md_code(data.get('repo'))}",
                 f"🌿 *Head:* {_md_code(data.get('head'))} → {_md_code(data.get('base'))}",
                 f"📰 *Title:* {_md_escape(data.get('title', '?'))}",

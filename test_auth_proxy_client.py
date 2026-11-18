@@ -5,9 +5,7 @@ import importlib.util
 import json
 import os
 import subprocess
-import sys
 import tempfile
-import types
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -21,53 +19,6 @@ SPEC = importlib.util.spec_from_file_location("auth_proxy_client", CLIENT_PATH)
 auth_proxy_client = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(auth_proxy_client)
 AuthProxyClient = auth_proxy_client.AuthProxyClient
-
-# The server module is tested for queue internals without requiring FastAPI
-# or python-telegram-bot in the local unit-test environment.
-if "fastapi" not in sys.modules:
-    fake_fastapi = types.ModuleType("fastapi")
-
-    class FakeHTTPException(Exception):
-        def __init__(self, status_code=500, detail=""):
-            super().__init__(detail)
-            self.status_code = status_code
-            self.detail = detail
-
-    class FakeResponse:
-        def __init__(self, content=b"", media_type="", status_code=200, headers=None):
-            self.content = content
-            self.media_type = media_type
-            self.status_code = status_code
-            self.headers = headers or {}
-
-    class FakeFastAPI:
-        def __init__(self, *args, **kwargs):
-            pass
-        def post(self, *args, **kwargs):
-            return lambda fn: fn
-        def get(self, *args, **kwargs):
-            return lambda fn: fn
-
-    fake_fastapi.FastAPI = FakeFastAPI
-    fake_fastapi.HTTPException = FakeHTTPException
-    fake_fastapi.Header = lambda default=None: default
-    fake_fastapi.Request = object
-    fake_fastapi.Response = FakeResponse
-    sys.modules["fastapi"] = fake_fastapi
-
-if "uvicorn" not in sys.modules:
-    fake_uvicorn = types.ModuleType("uvicorn")
-    fake_uvicorn.run = lambda *args, **kwargs: None
-    sys.modules["uvicorn"] = fake_uvicorn
-
-try:
-    import pydantic  # noqa: F401
-except Exception:
-    fake_pydantic = types.ModuleType("pydantic")
-    class FakeBaseModel:
-        pass
-    fake_pydantic.BaseModel = FakeBaseModel
-    sys.modules["pydantic"] = fake_pydantic
 
 SERVER_PATH = Path(__file__).with_name("auth-proxy-server.py")
 SERVER_SPEC = importlib.util.spec_from_file_location("auth_proxy_server", SERVER_PATH)
@@ -269,20 +220,20 @@ class RequestQueueTests(unittest.TestCase):
             self.assertEqual(final["status"], "succeeded")
             self.assertEqual(final["result"], result)
 
-    def test_cancelled_request_is_not_overwritten_by_late_worker_finish(self):
+    def test_running_request_cannot_claim_to_be_cancelled(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = auth_proxy_server.RequestStore(Path(tmp) / "requests.sqlite3")
             row = store.create("git", "clear-cache", {"details": "test"}, status="approved")
             claimed = store.claim_next_approved()
             self.assertEqual(claimed["status"], "running")
 
-            self.assertTrue(store.cancel(row["id"]))
+            self.assertFalse(store.cancel(row["id"]))
             late_result = {"success": True, "output": "late success", "exit_code": 0}
-            self.assertFalse(store.finish(row["id"], "succeeded", late_result))
+            self.assertTrue(store.finish(row["id"], "succeeded", late_result))
 
             final = store.get(row["id"])
-            self.assertEqual(final["status"], "cancelled")
-            self.assertFalse(final["result"]["success"])
+            self.assertEqual(final["status"], "succeeded")
+            self.assertTrue(final["result"]["success"])
 
     def test_events_are_removed_after_notification(self):
         with tempfile.TemporaryDirectory() as tmp:
