@@ -102,7 +102,7 @@ def _gh_api(method: str, path: str, headers: dict, body: dict | None = None, tim
 @service("github")
 class GitHubService(BaseService):
 
-    valid_actions = {"list-repos", "create-repo", "create-pr"}
+    valid_actions = {"list-repos", "create-repo", "create-pr", "publish-pr"}
 
     # ── Validation ─────────────────────────────────────────────────────
 
@@ -113,6 +113,10 @@ class GitHubService(BaseService):
                 f"Unsupported github action: '{action}'. "
                 f"Use: {', '.join(cls.valid_actions)}"
             )
+
+        if action == "publish-pr":
+            from .github_publish import validate
+            return validate(data)
 
         if not isinstance(data, dict):
             raise ValueError("GitHub request data must be an object")
@@ -152,6 +156,18 @@ class GitHubService(BaseService):
     @classmethod
     def requires_approval(cls, action: str) -> bool:
         return action != "list-repos"
+
+    @classmethod
+    def must_require_approval(cls, action: str) -> bool:
+        # A PR-only standing policy never grants permission to push code.
+        return action == "publish-pr"
+
+    @classmethod
+    def prepare_request(cls, action: str, data: dict, config: dict) -> dict:
+        if action == "publish-pr":
+            from .github_publish import prepare
+            return prepare(data, config)
+        return dict(data)
 
     @classmethod
     def policy_context(cls, action: str, data: dict, config: dict) -> dict:
@@ -194,7 +210,7 @@ class GitHubService(BaseService):
     @classmethod
     def redact_request_data(cls, action: str, data: dict) -> dict:
         redacted = super().redact_request_data(action, data)
-        if action == "create-pr" and "body" in redacted:
+        if action in ("create-pr", "publish-pr") and "body" in redacted:
             redacted["body"] = f"<redacted {len(str(data.get('body', '')))} chars>"
         return redacted
 
@@ -203,6 +219,9 @@ class GitHubService(BaseService):
     @classmethod
     def execute(cls, action: str, data: dict, config: dict) -> dict:
         cls.validate(action, data)
+        if action == "publish-pr":
+            from .github_publish import execute
+            return execute(data, config)
         headers = _api_headers(config)
         token = _token(config)
         if not token:
@@ -374,6 +393,9 @@ class GitHubService(BaseService):
 
     @classmethod
     def approval_text(cls, action: str, data: dict, request_id: str) -> str:
+        if action == "publish-pr":
+            from .github_publish import approval_text
+            return approval_text(data, request_id)
         if action == "create-repo":
             lines = [
                 "🔐 *Auth Proxy — Create GitHub Repository*",

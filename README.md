@@ -570,3 +570,9 @@ AUTH_PROXY_TOKEN=test-token python auth-proxy-server.py
 ## License
 
 MIT
+
+### Publish branch and PR with one approval
+
+Use `github-publish-pr` to approve one exact branch snapshot and its PR together.
+The composite operation is always manually approved; retries reconcile remote
+state and existing PRs, and never force-push. See [workflow and recovery](docs/publish-pr.md).

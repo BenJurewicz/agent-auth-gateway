@@ -432,7 +432,30 @@ class AuthProxyClient:
             if unchanged.returncode == 0 and unchanged.stdout.strip() == "0":
                 return {"success": True, "output": "Nothing to push (no new commits)", "exit_code": 0}
 
-        # Create bundle
+        payload = self._git_bundle_payload(workdir, branch, base_ref)
+        if not payload.get("success"):
+            return payload
+        return self._gate("git", "push-bundle", {
+            "repo": repo,
+            "branch": branch,
+            "bundle_b64": payload["bundle_b64"],
+        }, details, async_request=async_request)
+
+    def _git_bundle_payload(self, workdir: str, branch: str, base_ref=None) -> dict:
+        """Build a bundle and verify it advertises the exact captured branch tip."""
+        try:
+            checked = subprocess.run(
+                ["git", "check-ref-format", f"refs/heads/{branch}"], cwd=workdir,
+                capture_output=True, text=True, timeout=10,
+            )
+            if checked.returncode:
+                return {"success": False, "output": "Invalid branch name", "exit_code": -1}
+            commit = subprocess.run(
+                ["git", "rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}"],
+                cwd=workdir, capture_output=True, text=True, check=True, timeout=10,
+            ).stdout.strip()
+        except (OSError, subprocess.SubprocessError) as exc:
+            return {"success": False, "output": f"Failed to snapshot branch: {exc}", "exit_code": -1}
         fd, bundle_path = tempfile.mkstemp(suffix=".bundle", prefix="claw-push-")
         os.close(fd)
         try:
@@ -459,6 +482,13 @@ class AuthProxyClient:
             if os.path.getsize(bundle_path) == 0:
                 return {"success": False, "output": "Nothing to push (no new commits)", "exit_code": 0}
 
+            heads = subprocess.run(
+                ["git", "bundle", "list-heads", bundle_path], cwd=workdir,
+                capture_output=True, text=True, check=True, timeout=10,
+            ).stdout.splitlines()
+            if heads != [f"{commit} refs/heads/{branch}"]:
+                return {"success": False, "output": "Branch changed while creating bundle; retry", "exit_code": -1}
+
             # Read and base64 encode
             with open(bundle_path, "rb") as f:
                 b64 = base64.b64encode(f.read()).decode()
@@ -473,12 +503,7 @@ class AuthProxyClient:
             except OSError:
                 pass
 
-        # Send to gateway
-        return self._gate("git", "push-bundle", {
-            "repo": repo,
-            "branch": branch,
-            "bundle_b64": b64,
-        }, details, async_request=async_request)
+        return {"success": True, "bundle_b64": b64, "commit": commit}
 
     def git_clear_cache(self, details: str = "", async_request: bool = False) -> dict:
         """Clear all cached bare repos stored on the gateway."""
@@ -597,6 +622,26 @@ class AuthProxyClient:
             "base": base,
             "body": body,
         }, details, async_request=async_request)
+
+    def github_publish_pr(
+        self, owner: str, repo: str, title: str, head: str, workdir: str,
+        base: str = "main", body: str = "", details: str = "",
+        async_request: bool = False,
+    ) -> dict:
+        """Publish an exact local branch snapshot and open its PR under one approval.
+
+        A full single-branch bundle also permits retries when the branch is already
+        pushed, without suppressing the outstanding PR creation step.
+        """
+        payload = self._git_bundle_payload(workdir, head)
+        if not payload.get("success"):
+            return payload
+        return self._gate("github", "publish-pr", {
+            "owner": owner, "repo": repo, "title": title, "head": head,
+            "base": base, "body": body, "bundle_b64": payload["bundle_b64"],
+            "commit": payload["commit"],
+        }, details or f"Publish PR: {owner}/{repo} {head} → {base}: {title}",
+            async_request=async_request)
 
     # ── Request queue ──────────────────────────────────────────────────
 
@@ -745,6 +790,21 @@ def cli() -> None:
     p_gh_pr.add_argument("--details", "-d", default="",
         help="Human-readable context for approval prompt")
     p_gh_pr.add_argument("--async", dest="async_request", action="store_true", help="Queue request and return immediately")
+
+    p_publish = sub.add_parser("github-publish-pr",
+        help="Push a local branch snapshot and create its PR with one approval")
+    p_publish.add_argument("--owner", required=True, help="Repository owner")
+    p_publish.add_argument("--repo", required=True, help="Repository name")
+    p_publish.add_argument("--title", required=True, help="PR title")
+    p_publish.add_argument("--head", required=True, help="Local source branch")
+    p_publish.add_argument("--workdir", required=True, help="Local repository or worktree")
+    p_publish.add_argument("--base", default="main", help="PR target branch")
+    publish_body = p_publish.add_mutually_exclusive_group()
+    publish_body.add_argument("--body", default="", help="PR description")
+    publish_body.add_argument("--body-file", help="UTF-8 file containing the exact PR description")
+    p_publish.add_argument("--details", "-d", default="", help="Approval context")
+    p_publish.add_argument("--async", dest="async_request", action="store_true",
+        help="Queue request and return immediately")
 
     # ── request queue ───────────────────────────────────────────────────
     p_req_status = sub.add_parser("request-status", help="Show queued request status")
@@ -904,6 +964,22 @@ def cli() -> None:
             body=args.body,
             details=args.details or f"PR: {args.title}",
             async_request=args.async_request,
+        )
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        sys.exit(0 if result.get("success") else 1)
+
+    elif args.command == "github-publish-pr":
+        body = args.body
+        if args.body_file:
+            try:
+                with open(args.body_file, encoding="utf-8") as body_file:
+                    body = body_file.read()
+            except (OSError, UnicodeError) as exc:
+                parser.error(f"Cannot read PR body file: {exc}")
+        result = client.github_publish_pr(
+            owner=args.owner, repo=args.repo, title=args.title, head=args.head,
+            workdir=args.workdir, base=args.base, body=body,
+            details=args.details, async_request=args.async_request,
         )
         print(json.dumps(result, indent=2, ensure_ascii=False))
         sys.exit(0 if result.get("success") else 1)
