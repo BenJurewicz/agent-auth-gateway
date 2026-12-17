@@ -58,6 +58,7 @@ except ImportError:
         MARKDOWN = "Markdown"
 
 from services import get_service, list_services
+from approval_policy import matching_rule, validate_rules
 
 # ── Logging ──────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -66,6 +67,9 @@ logging.basicConfig(
     stream=sys.stdout,
 )
 log = logging.getLogger("auth-proxy")
+# Telegram HTTP URLs include the bot token; never emit transport request URLs.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 APP_VERSION = "1.4.1"
 
@@ -107,6 +111,7 @@ def load_config() -> dict:
     if not merged["api"]["auth_token"]:
         log.error("No API auth token set! Set AUTH_PROXY_TOKEN env or add to config.yaml")
 
+    validate_rules(merged["approval"].get("auto_approve", []))
     return merged
 
 
@@ -450,7 +455,6 @@ async def send_approval(row: dict) -> None:
     token = tg.get("bot_token", "")
     allowed = tg.get("allowed_user_ids", [])
 
-    bot = Bot(token=token)
     view = ApprovalRequestView(row)
     text = _fmt_approval(view)
 
@@ -462,15 +466,16 @@ async def send_approval(row: dict) -> None:
     ])
 
     sent = 0
-    for uid in allowed:
-        try:
-            await bot.send_message(
-                chat_id=uid, text=text, reply_markup=keyboard,
-                parse_mode=TGParseMode.MARKDOWN,
-            )
-            sent += 1
-        except Exception as e:
-            log.error("Telegram send to %s failed: %s", uid, e)
+    async with Bot(token=token) as bot:
+        for uid in allowed:
+            try:
+                await bot.send_message(
+                    chat_id=uid, text=text, reply_markup=keyboard,
+                    parse_mode=TGParseMode.MARKDOWN,
+                )
+                sent += 1
+            except Exception as e:
+                log.error("Telegram send to %s failed: %s", uid, e)
 
     if sent == 0:
         raise RuntimeError(
@@ -478,6 +483,30 @@ async def send_approval(row: dict) -> None:
             "Check 'allowed_user_ids' and 'bot_token' in config."
         )
     log.info("Approval %s sent to %d user(s)", view.id[:16], sent)
+
+
+async def send_auto_approval(row: dict, decision: dict) -> None:
+    """Announce every automatic decision before execution; no silent bypass."""
+    tg = config.get("telegram", {})
+    if not TELEGRAM_AVAILABLE or not tg.get('bot_token') or not tg.get('allowed_user_ids'):
+        raise RuntimeError("Telegram auto-approval notifications are not configured")
+    # Service prompts provide action-specific context, not arbitrary raw payloads.
+    text = (f"🤖 AUTO-APPROVAL\nRequest: {row['id']}\n"
+            f"Action: {row['service']}/{row['action']}\n"
+            f"Rule: {decision['rule']}\nWhy: {decision['reason']}\n\n"
+            + _fmt_approval(ApprovalRequestView(row)))
+    if len(text) > 4096:
+        raise RuntimeError("Auto-approval context exceeds Telegram message limit")
+    sent = 0
+    async with Bot(token=tg['bot_token']) as bot:
+        for uid in tg['allowed_user_ids']:
+            try:
+                await bot.send_message(chat_id=uid, text=text)
+                sent += 1
+            except Exception:
+                log.warning("Auto-approval notice delivery failed for an approver")
+    if not sent:
+        raise RuntimeError("Auto-approval notice failed")
 
 
 async def _safe_edit(query, text: str, **kwargs) -> None:
@@ -729,28 +758,45 @@ async def _submit_request(service: str, action: str, body: GateRequest, authoriz
     except (ValueError, TypeError, AttributeError) as e:
         return (None, None, HTTPException(status_code=400, detail=str(e)))
 
-    req_data = {**body.params, "details": body.details}
-    needs_approval = svc.requires_approval(action)
-    row = request_store.create(service, action, req_data, status="pending" if needs_approval else "approved")
+    if any(str(key).startswith("_") for key in body.params):
+        return (None, None, HTTPException(status_code=400, detail="Internal request fields are reserved"))
+    try:
+        req_data = await asyncio.to_thread(svc.prepare_request, action, {**body.params, "details": body.details}, config)
+    except (ValueError, RuntimeError) as e:
+        return (None, None, HTTPException(status_code=400, detail=str(e)))
 
     approval_mode = config.get("approval", {}).get("mode", "telegram")
-    tg_configured = bool(
-        config.get("telegram", {}).get("bot_token", "")
-        and config["telegram"]["bot_token"] != "YOUR_BOT_TOKEN_HERE"
-    )
-    use_telegram = approval_mode == "telegram" and tg_configured
+    mandatory = svc.must_require_approval(action)
+    decision = None
+    if not mandatory:
+        rules = validate_rules(config.get("approval", {}).get("auto_approve", []))
+        relevant = [r for r in rules if r['service'] == service and r['action'] == action]
+        facts = {}
+        if any(r['when'].get('facts') for r in relevant):
+            try:
+                facts = await asyncio.to_thread(svc.policy_context, action, req_data, config)
+                if not isinstance(facts, dict):
+                    raise ValueError("Policy facts must be a dictionary")
+            except Exception:
+                facts = {}
+                log.warning("Policy facts unavailable for %s/%s; requiring manual approval", service, action)
+        decision = matching_rule(relevant, service, action, req_data, facts)
+        if decision is None and not svc.requires_approval(action):
+            decision = {"rule": "service-read-only", "reason": "Service declares this action read-only", "facts": {}}
+        if decision is None and approval_mode == "auto":
+            decision = {"rule": "global-auto", "reason": "Gateway approval.mode is auto", "facts": {}}
 
-    if not needs_approval:
-        log.info("Action %s/%s does not require approval — queued directly", service, action)
-    elif use_telegram:
+    if decision:
+        req_data['_auto_approval'] = decision
+    # Always pending until the notice/approval completes: worker must not race it.
+    row = request_store.create(service, action, req_data)
+    if decision:
         try:
-            await send_approval(row)
-        except Exception as e:
-            request_store.cancel(row["id"], reason=f"Failed to send Telegram approval: {e}")
-            return (None, None, HTTPException(status_code=502, detail=f"Failed to send Telegram approval: {e}"))
-    elif approval_mode == "auto":
-        log.info("Auto-approval — approving without user interaction")
-        request_store.approve(row["id"], approved_by="auto")
+            await send_auto_approval(row, decision)
+        except Exception:
+            request_store.cancel(row["id"], reason="Auto-approval notification could not be delivered")
+            return (None, None, HTTPException(status_code=502, detail="Auto-approval notification could not be delivered; execution blocked"))
+        request_store.approve(row["id"], approved_by=f"policy:{decision['rule']}")
     elif approval_mode == "console":
         approved = await console_approval(row)
         if approved:
@@ -758,8 +804,12 @@ async def _submit_request(service: str, action: str, body: GateRequest, authoriz
         else:
             request_store.deny(row["id"], approved_by="console")
     else:
-        request_store.cancel(row["id"], reason=f"Unknown approval mode: {approval_mode}")
-        return (None, None, HTTPException(status_code=500, detail=f"Unknown approval mode: {approval_mode}"))
+        # Mandatory-manual actions NEVER inherit global auto mode.
+        try:
+            await send_approval(row)
+        except Exception:
+            request_store.cancel(row["id"], reason="Manual approval notification could not be delivered")
+            return (None, None, HTTPException(status_code=502, detail="Manual approval notification could not be delivered"))
 
     return (svc, request_store.get(row["id"]), None)
 
@@ -976,7 +1026,14 @@ def _execute_request_sync(row: dict) -> tuple[dict, str]:
     if config.get("services", {}).get(row["service"], {}).get("enabled") is False:
         return ({"success": False, "output": "Service disabled", "exit_code": -1}, "")
     try:
-        result = svc.execute(row["action"], row["data"], config)
+        decision = row["data"].get("_auto_approval")
+        if decision:
+            if svc.must_require_approval(row["action"]):
+                raise ValueError("This action always requires manual approval")
+            svc.revalidate_auto_approval(row["action"], row["data"], config, decision)
+        execution_data = dict(row["data"])
+        execution_data.pop("_auto_approval", None)
+        result = svc.execute(row["action"], execution_data, config)
     except Exception as e:
         log.exception("Service execution error for %s", row["id"][:16])
         result = {"success": False, "output": f"Execution error: {e}", "exit_code": -1}

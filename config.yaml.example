@@ -32,6 +32,8 @@ approval:
   running_timeout: 3600
   # Optional SQLite path. Default: ./auth-proxy-requests.sqlite3
   db_path: ""
+  # First matching rule wins; no match keeps normal manual approval.
+  auto_approve: []
 
 services:
   # ── Git / GitHub ──────────────────────────────────────────────────────
@@ -77,3 +79,6 @@ services:
   #   enabled: false
   #   sa_key_path: "~/.auth-proxy/secrets/calendar-sa-key.json"
   #   calendar_id: "your-calendar-id@group.calendar.google.com"
+
+# Conditional rules live under approval.auto_approve (see docs/approval-policy.md).
+# No rules are enabled by default in this feature-only configuration.
