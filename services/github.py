@@ -154,6 +154,44 @@ class GitHubService(BaseService):
         return action != "list-repos"
 
     @classmethod
+    def policy_context(cls, action: str, data: dict, config: dict) -> dict:
+        """Return trusted, gateway-derived facts; never trust caller privacy claims."""
+        cls.validate(action, data)
+        if action == "create-repo":
+            return {"private": _as_bool(data.get("private"), default=True)}
+        if action != "create-pr" or not _token(config):
+            return {}
+        owner, repo = data["owner"].strip(), data["repo"].strip()
+        timeout = config.get("services", {}).get("github", {}).get("timeout", 30)
+        try:
+            metadata = _gh_api("GET", f"/repos/{owner}/{repo}", _api_headers(config), timeout=timeout)
+        except Exception:
+            # Missing credentials, lookup errors and malformed responses must not
+            # convert uncertainty into permission. Normal manual approval remains.
+            log.warning("Could not verify GitHub repository visibility for policy")
+            return {}
+        if not isinstance(metadata, dict):
+            return {}
+        full_name = metadata.get("full_name")
+        if not isinstance(full_name, str) or full_name.casefold() != f"{owner}/{repo}".casefold():
+            return {}
+        private = metadata.get("private")
+        if type(private) is not bool:
+            return {}
+        return {"repository_private": private}
+
+    @classmethod
+    def revalidate_auto_approval(cls, action: str, data: dict, config: dict, decision: dict) -> None:
+        """Recheck matched privacy facts immediately before an automatic execution."""
+        expected = decision.get("facts", {})
+        if not expected:
+            return
+        current = cls.policy_context(action, data, config)
+        for key, value in expected.items():
+            if key not in current or type(current[key]) is not type(value) or current[key] != value:
+                raise ValueError("GitHub auto-approval facts changed or could not be verified")
+
+    @classmethod
     def redact_request_data(cls, action: str, data: dict) -> dict:
         redacted = super().redact_request_data(action, data)
         if action == "create-pr" and "body" in redacted:
