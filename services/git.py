@@ -22,7 +22,6 @@ import shlex
 import shutil
 import subprocess
 import tempfile
-import time
 
 from . import BaseService, service
 
@@ -40,7 +39,7 @@ def _sanitize(val: str) -> str:
     if not isinstance(val, str):
         return ""
     if any(c in val for c in _FORBIDDEN):
-        raise ValueError(f"Invalid characters in parameter")
+        raise ValueError("Invalid characters in parameter")
     return val.strip()
 
 
@@ -172,20 +171,19 @@ def _ensure_cache(repo: str, config: dict) -> str:
         log.info("Updating cache %s …", cache_dir)
         try:
             result = subprocess.run(
-                ["git", "fetch", "origin"],
+                ["git", "fetch", "--prune", "origin", "+refs/heads/*:refs/heads/*"],
                 cwd=cache_dir, env=env,
                 capture_output=True, text=True, timeout=timeout,
             )
             if result.returncode != 0:
                 err = (result.stderr or "") + (result.stdout or "")
-                log.warning("Cache fetch failed (continuing with stale cache): %s", err.strip())
+                raise RuntimeError(f"Cache fetch failed: {err.strip()}")
         except subprocess.TimeoutExpired:
-            log.warning("Cache fetch timed out — continuing with stale cache")
-        except Exception as e:
-            log.warning("Cache fetch error (continuing): %s", e)
+            raise RuntimeError(f"Cache fetch timed out after {timeout}s")
     else:
         # Full bare clone
-        os.makedirs(CACHE_BASE, exist_ok=True)
+        os.makedirs(CACHE_BASE, mode=0o700, exist_ok=True)
+        os.chmod(CACHE_BASE, 0o700)
         log.info("Cloning bare cache %s …", cache_dir)
         try:
             result = subprocess.run(
@@ -315,9 +313,16 @@ class GitService(BaseService):
                 log.warning("known_ref %s not found in cache — falling back to full bundle", known_ref)
                 use_delta = False
 
+        if use_delta:
+            tip = _git_in_cache(cache_dir, "rev-parse", ref_spec, env=env, timeout=timeout)
+            known = _git_in_cache(cache_dir, "rev-parse", known_ref, env=env, timeout=timeout)
+            if tip.returncode == 0 and known.returncode == 0 and tip.stdout == known.stdout:
+                use_delta = False  # A full bundle remains valid when the delta is empty.
+
         # 3. Create the bundle
         bundle_id = secrets.token_hex(8)
-        bundle_path = os.path.join(tempfile.gettempdir(), f"gate-bundle-{bundle_id}.bundle")
+        fd, bundle_path = tempfile.mkstemp(prefix=f"gate-bundle-{bundle_id}-", suffix=".bundle", dir=cache_dir)
+        os.close(fd)
 
         try:
             if use_delta:
@@ -334,6 +339,7 @@ class GitService(BaseService):
                 err = (result.stderr or "") + (result.stdout or "")
                 return {"success": False, "output": f"Bundle creation failed: {err}", "exit_code": result.returncode}
 
+            os.chmod(bundle_path, 0o600)
             size = os.path.getsize(bundle_path)
             log.info("Bundle %s created: %d bytes", bundle_id, size)
         except Exception as e:
@@ -367,10 +373,8 @@ class GitService(BaseService):
         except Exception as e:
             return {"success": False, "output": f"Failed to decode bundle: {e}", "exit_code": -1}
 
-        bundle_path = os.path.join(
-            tempfile.gettempdir(),
-            f"gate-push-{secrets.token_hex(8)}.bundle",
-        )
+        fd, bundle_path = tempfile.mkstemp(prefix="gate-push-", suffix=".bundle")
+        os.close(fd)
         try:
             with open(bundle_path, "wb") as f:
                 f.write(bundle_bytes)
@@ -446,7 +450,7 @@ class GitService(BaseService):
                 "🔐 *Auth Proxy — Git Push Bundle*",
                 f"`{request_id[:16]}…`",
                 "",
-                f"📋 *Action:* `push changes`",
+                "📋 *Action:* `push changes`",
                 f"📦 *Repo:* {_md_code(data.get('repo'))}",
             ]
             if data.get("branch"):

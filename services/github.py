@@ -12,8 +12,7 @@ Approval policy:
 
 import json
 import logging
-import os
-import time
+import re
 from urllib import request as url_request
 from urllib.error import HTTPError as URLHTTPError, URLError
 
@@ -47,6 +46,17 @@ def _as_bool(value, default: bool = False) -> bool:
     return default
 
 
+def _strict_bool(value, field: str) -> bool:
+    """Keep documented string booleans, but reject ambiguous/malformed values."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in (
+        "true", "1", "yes", "y", "false", "0", "no", "n"
+    ):
+        return _as_bool(value)
+    raise ValueError(f"'{field}' must be a boolean or boolean string")
+
+
 def _md_escape(value) -> str:
     text = str(value)
     for char in ("\\", "_", "*", "`", "[", "]"):
@@ -68,8 +78,8 @@ def _gh_api(method: str, path: str, headers: dict, body: dict | None = None, tim
     req = url_request.Request(url, data=data, headers=headers, method=method)
 
     try:
-        resp = url_request.urlopen(req, timeout=timeout)
-        raw = resp.read().decode("utf-8")
+        with url_request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8")
         if raw.strip():
             return json.loads(raw)
         return {}
@@ -79,6 +89,8 @@ def _gh_api(method: str, path: str, headers: dict, body: dict | None = None, tim
             detail = e.read().decode("utf-8")
         except Exception:
             pass
+        finally:
+            e.close()
         raise RuntimeError(f"GitHub API error {e.code}: {e.reason}\n{detail}") from e
     except URLError as e:
         raise RuntimeError(f"GitHub API unreachable: {e.reason}") from e
@@ -102,22 +114,38 @@ class GitHubService(BaseService):
                 f"Use: {', '.join(cls.valid_actions)}"
             )
 
+        if not isinstance(data, dict):
+            raise ValueError("GitHub request data must be an object")
+        string_fields = {
+            "list-repos": ("filter",),
+            "create-repo": ("name", "description"),
+            "create-pr": ("owner", "repo", "title", "head", "base", "body"),
+        }
+        for field in string_fields[action]:
+            if field in data and not isinstance(data[field], str):
+                raise ValueError(f"'{field}' must be a string")
         if action == "create-repo":
-            name = data.get("name", "").strip()
-            if not name:
+            if not data.get("name", "").strip():
                 raise ValueError("'name' is required for 'create-repo'")
-
-        if action == "create-pr":
-            if not data.get("owner", "").strip():
-                raise ValueError("'owner' is required for 'create-pr'")
-            if not data.get("repo", "").strip():
-                raise ValueError("'repo' is required for 'create-pr'")
-            if not data.get("title", "").strip():
-                raise ValueError("'title' is required for 'create-pr'")
-            if not data.get("head", "").strip():
-                raise ValueError("'head' (source branch) is required for 'create-pr'")
-            if not data.get("base", "").strip():
-                raise ValueError("'base' (target branch) is required for 'create-pr'")
+            for field in ("private", "auto_init"):
+                if field in data:
+                    _strict_bool(data[field], field)
+        elif action == "create-pr":
+            for field in ("owner", "repo", "title", "head", "base"):
+                if not data.get(field, "").strip():
+                    raise ValueError(f"'{field}' is required for 'create-pr'")
+            for field in ("owner", "repo"):
+                if not re.fullmatch(r"[A-Za-z0-9_.-]+", data[field].strip()) or data[field].strip() in (".", ".."):
+                    raise ValueError(f"'{field}' must be a GitHub URL path component")
+        elif action == "list-repos":
+            for field, default in (("per_page", 100), ("page", 1)):
+                value = data.get(field, default)
+                try:
+                    parsed = int(value)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise ValueError(f"'{field}' must be a positive integer") from exc
+                if isinstance(value, bool) or isinstance(value, float) or parsed < 1:
+                    raise ValueError(f"'{field}' must be a positive integer")
 
     # ── Auto-approval: list-repos is read-only ─────────────────────────
 
@@ -136,6 +164,7 @@ class GitHubService(BaseService):
 
     @classmethod
     def execute(cls, action: str, data: dict, config: dict) -> dict:
+        cls.validate(action, data)
         headers = _api_headers(config)
         token = _token(config)
         if not token:
@@ -312,7 +341,7 @@ class GitHubService(BaseService):
                 "🔐 *Auth Proxy — Create GitHub Repository*",
                 f"`{request_id[:16]}…`",
                 "",
-                f"📋 *Action:* `create-repo`",
+                "📋 *Action:* `create-repo`",
                 f"📦 *Name:* {_md_code(data.get('name'))}",
                 f"🔒 *Visibility:* {'Private' if _as_bool(data.get('private'), default=True) else 'Public'}",
             ]
@@ -327,7 +356,7 @@ class GitHubService(BaseService):
                 "🔐 *Auth Proxy — Create Pull Request*",
                 f"`{request_id[:16]}…`",
                 "",
-                f"📋 *Action:* `create-pr`",
+                "📋 *Action:* `create-pr`",
                 f"📦 *Repo:* {_md_code(data.get('owner'))}/{_md_code(data.get('repo'))}",
                 f"🌿 *Head:* {_md_code(data.get('head'))} → {_md_code(data.get('base'))}",
                 f"📰 *Title:* {_md_escape(data.get('title', '?'))}",

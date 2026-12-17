@@ -40,8 +40,8 @@ from pathlib import Path
 from typing import Optional
 
 import yaml
-from fastapi import FastAPI, HTTPException, Header, Request, Response
-from pydantic import BaseModel
+from fastapi import FastAPI, HTTPException, Header, Response
+from pydantic import BaseModel, Field
 import uvicorn
 
 try:
@@ -67,7 +67,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("auth-proxy")
 
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.4.1"
 
 # ── Config Loading ───────────────────────────────────────────────────────────
 CONFIG_PATH = Path(__file__).parent.resolve() / "config.yaml"
@@ -159,6 +159,7 @@ class RequestStore:
         self._lock = threading.RLock()
         self._events: dict[str, asyncio.Event] = {}
         self._init_db()
+        os.chmod(self.path, 0o600)
 
     @contextmanager
     def _connect(self):
@@ -271,7 +272,17 @@ class RequestStore:
 
     def deny(self, req_id: str, approved_by: str = "") -> bool:
         result = {"success": False, "output": "Request denied by user", "exit_code": -1, "approved": False}
-        return self.finish(req_id, "denied", result, approved_by=approved_by)
+        now = _now()
+        with self._lock, self._connect() as con:
+            cur = con.execute(
+                "UPDATE requests SET status = 'denied', result_json = ?, approved_by = ?, updated_at = ? "
+                "WHERE id = ? AND status = 'pending' AND expires_at > ?",
+                (json.dumps(result), approved_by, now, req_id, now),
+            )
+            ok = cur.rowcount == 1
+        if ok:
+            self._notify(req_id)
+        return ok
 
     def cancel(self, req_id: str, reason: str = "Request cancelled") -> bool:
         result = {"success": False, "output": reason, "exit_code": -1, "approved": False}
@@ -279,7 +290,7 @@ class RequestStore:
         with self._lock, self._connect() as con:
             cur = con.execute(
                 """UPDATE requests SET status = 'cancelled', result_json = ?, updated_at = ?
-                   WHERE id = ? AND status IN ('pending', 'approved', 'running')""",
+                   WHERE id = ? AND status IN ('pending', 'approved')""",
                 (json.dumps(result), now, req_id),
             )
             ok = cur.rowcount == 1
@@ -489,11 +500,14 @@ async def handle_tg_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
     except ValueError:
         return
 
+    if action not in {"ap", "de"}:
+        return
+
     user = update.effective_user
     uid = user.id if user else None
     allowed = config.get("telegram", {}).get("allowed_user_ids", [])
 
-    if allowed and uid not in allowed:
+    if uid is None or uid not in allowed:
         await _safe_edit(query, "⛔ You are not authorized to approve requests.")
         return
 
@@ -542,12 +556,16 @@ async def telegram_bot_main() -> None:
     app.add_handler(CallbackQueryHandler(handle_tg_callback))
 
     log.info("Starting Telegram bot polling...")
-    await app.initialize()
-    await app.start()
-    await app.updater.start_polling()
-
-    while True:
-        await asyncio.sleep(3600)
+    async with app:
+        await app.start()
+        try:
+            await app.updater.start_polling()
+            while True:
+                await asyncio.sleep(3600)
+        finally:
+            if app.updater.running:
+                await app.updater.stop()
+            await app.stop()
 
 
 # ── Console Approval ─────────────────────────────────────────────────────────
@@ -595,7 +613,7 @@ app = FastAPI(
 # ── API Models ───────────────────────────────────────────────────────────────
 
 class GateRequest(BaseModel):
-    params: dict = {}       # Service-specific parameters
+    params: dict = Field(default_factory=dict)       # Service-specific parameters
     details: str = ""       # Human-readable context for approval prompt
     async_request: bool = False  # Return after enqueue instead of waiting for execution
 
@@ -679,7 +697,7 @@ async def _check_auth(authorization: str | None = Header(None)) -> bool:
     if not authorization:
         return False
     expected = config.get("api", {}).get("auth_token", "")
-    if not expected:
+    if not expected or expected == "change-me-to-a-long-random-string":
         return False
     if authorization.startswith("Bearer "):
         return secrets.compare_digest(authorization[7:], expected)
@@ -703,9 +721,12 @@ async def _submit_request(service: str, action: str, body: GateRequest, authoriz
             status_code=404, detail=f"Unknown service: '{service}'. Available: {', '.join(list_services())}"
         ))
 
+    if config.get("services", {}).get(service, {}).get("enabled") is False:
+        return (None, None, HTTPException(status_code=403, detail="Service disabled"))
+
     try:
         svc.validate(action, body.params)
-    except ValueError as e:
+    except (ValueError, TypeError, AttributeError) as e:
         return (None, None, HTTPException(status_code=400, detail=str(e)))
 
     req_data = {**body.params, "details": body.details}
@@ -765,7 +786,6 @@ async def _run_gate_flow(service: str, action: str, body: GateRequest, authoriza
         })
 
     result = final.get("result") or {"success": False, "output": final["status"], "exit_code": -1}
-    approved = final["status"] not in {"denied", "expired", "cancelled"}
     return (svc, final, result, None)
 
 
@@ -953,6 +973,8 @@ def _execute_request_sync(row: dict) -> tuple[dict, str]:
     svc = get_service(row["service"])
     if not svc:
         return ({"success": False, "output": f"Unknown service: {row['service']}", "exit_code": -1}, "")
+    if config.get("services", {}).get(row["service"], {}).get("enabled") is False:
+        return ({"success": False, "output": "Service disabled", "exit_code": -1}, "")
     try:
         result = svc.execute(row["action"], row["data"], config)
     except Exception as e:

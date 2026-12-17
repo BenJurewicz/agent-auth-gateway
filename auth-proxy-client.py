@@ -72,7 +72,6 @@ import argparse
 import base64
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -252,7 +251,7 @@ class AuthProxyClient:
                     os.makedirs(parent_dir, exist_ok=True)
 
                 clone_result = subprocess.run(
-                    ["git", "clone", bundle_path, target_dir],
+                    ["git", "clone", "--branch", branch, bundle_path, target_dir],
                     capture_output=True, text=True, timeout=self.timeout,
                 )
                 if clone_result.returncode != 0:
@@ -266,26 +265,32 @@ class AuthProxyClient:
                 # Save the bundle's tip SHA before removing the bundle remote
                 bundle_tip = subprocess.run(
                     ["git", "rev-parse", f"refs/remotes/origin/{branch}"],
-                    cwd=target_dir, capture_output=True, text=True, timeout=10,
+                    cwd=target_dir, capture_output=True, text=True, timeout=10, check=True,
                 )
-                tip_sha = bundle_tip.stdout.strip() if bundle_tip.returncode == 0 else ""
+                tip_sha = bundle_tip.stdout.strip()
 
                 # Remove the bundle-based origin entirely, add the real GitHub URL
                 subprocess.run(
                     ["git", "remote", "remove", "origin"],
-                    cwd=target_dir, capture_output=True, timeout=10,
+                    cwd=target_dir, capture_output=True, text=True, timeout=10, check=True,
                 )
                 subprocess.run(
                     ["git", "remote", "add", "origin", repo],
-                    cwd=target_dir, capture_output=True, timeout=10,
+                    cwd=target_dir, capture_output=True, text=True, timeout=10, check=True,
                 )
 
                 # Restore the tracking ref under the new origin
                 if tip_sha:
                     subprocess.run(
                         ["git", "update-ref", f"refs/remotes/origin/{branch}", tip_sha],
-                        cwd=target_dir, capture_output=True, timeout=10,
+                        cwd=target_dir, capture_output=True, text=True, timeout=10, check=True,
                     )
+                # Removing the temporary origin also removes branch upstream
+                # configuration. Restore it only after the real remote and ref.
+                subprocess.run(
+                    ["git", "branch", f"--set-upstream-to=origin/{branch}", branch],
+                    cwd=target_dir, capture_output=True, text=True, timeout=10, check=True,
+                )
 
                 return {
                     "success": True,
@@ -331,8 +336,12 @@ class AuthProxyClient:
                     "target_dir": target_dir,
                 }
 
+        except subprocess.CalledProcessError as e:
+            detail = (e.stderr or e.stdout or str(e)).strip()
+            return {"success": False, "output": f"Local git setup failed: {detail}",
+                    "exit_code": e.returncode, "target_dir": target_dir}
         except subprocess.TimeoutExpired:
-            return {"success": False, "output": f"Local git operation timed out", "exit_code": -1, "target_dir": target_dir}
+            return {"success": False, "output": "Local git operation timed out", "exit_code": -1, "target_dir": target_dir}
         except Exception as e:
             return {"success": False, "output": str(e), "exit_code": -1, "target_dir": target_dir}
         finally:
@@ -414,6 +423,14 @@ class AuthProxyClient:
 
         if base_error:
             return {"success": False, "output": base_error, "exit_code": -1}
+
+        if base_ref:
+            unchanged = subprocess.run(
+                ["git", "rev-list", "--count", f"{base_ref}..refs/heads/{branch}"],
+                cwd=workdir, capture_output=True, text=True, timeout=10,
+            )
+            if unchanged.returncode == 0 and unchanged.stdout.strip() == "0":
+                return {"success": True, "output": "Nothing to push (no new commits)", "exit_code": 0}
 
         # Create bundle
         fd, bundle_path = tempfile.mkstemp(suffix=".bundle", prefix="claw-push-")
@@ -737,7 +754,7 @@ def cli() -> None:
     p_req_list.add_argument("--status", default="", help="Filter by status")
     p_req_list.add_argument("--limit", type=int, default=50, help="Max rows")
 
-    p_req_cancel = sub.add_parser("request-cancel", help="Cancel a pending/approved/running request")
+    p_req_cancel = sub.add_parser("request-cancel", help="Cancel a pending or approved request (running commands cannot be cancelled)")
     p_req_cancel.add_argument("request_id")
 
     sub.add_parser("requests-expire-stale", help="Expire stale pending/approved requests now")
