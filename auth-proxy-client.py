@@ -598,6 +598,33 @@ class AuthProxyClient:
             "body": body,
         }, details, async_request=async_request)
 
+    # ── Proxmox (gateway-held SSH credentials) ─────────────────────────
+
+    def proxmox_templates(self) -> dict:
+        return self._gate("proxmox", "templates", {})
+
+    def proxmox_resources(self) -> dict:
+        return self._gate("proxmox", "resources", {})
+
+    def proxmox_info(self, vmid: int) -> dict:
+        return self._gate("proxmox", "info", {"vmid": vmid})
+
+    def proxmox_create(self, vmid: int, template: str, hostname: str,
+                       cores: int = 1, memory: int = 512, disk: int = 8,
+                       swap: int = 0, details: str = "", async_request: bool = False) -> dict:
+        """Request a stopped unprivileged LXC; always requires manual approval."""
+        return self._gate("proxmox", "create", {
+            "vmid": vmid, "template": template, "hostname": hostname,
+            "cores": cores, "memory": memory, "disk": disk, "swap": swap,
+        }, details, async_request=async_request)
+
+    def proxmox_start(self, vmid: int, details: str = "", async_request: bool = False) -> dict:
+        return self._gate("proxmox", "start", {"vmid": vmid}, details, async_request=async_request)
+
+    def proxmox_exec(self, vmid: int, argv: list[str], details: str = "", async_request: bool = False) -> dict:
+        """Request an approved command over a pinned guest SSH connection."""
+        return self._gate("proxmox", "exec", {"vmid": vmid, "argv": argv}, details, async_request=async_request)
+
     # ── Request queue ──────────────────────────────────────────────────
 
     def request_status(self, request_id: str) -> dict:
@@ -745,6 +772,26 @@ def cli() -> None:
     p_gh_pr.add_argument("--details", "-d", default="",
         help="Human-readable context for approval prompt")
     p_gh_pr.add_argument("--async", dest="async_request", action="store_true", help="Queue request and return immediately")
+
+    # ── Proxmox (typed parameters, no client-side SSH credentials) ──────
+    for operation in ("templates", "resources", "info", "create", "start", "exec"):
+        p_proxmox = sub.add_parser("proxmox-" + operation,
+            help="Proxmox " + operation + " (mutations always require approval)")
+        if operation in {"info", "create", "start", "exec"}:
+            p_proxmox.add_argument("--vmid", type=int, required=True, help="Container ID")
+        if operation == "create":
+            p_proxmox.add_argument("--template", required=True, help="Downloaded vztmpl volume ID")
+            p_proxmox.add_argument("--hostname", required=True)
+            p_proxmox.add_argument("--cores", "--cpus", type=int, default=1)
+            p_proxmox.add_argument("--memory", "--ram", type=int, default=512, help="RAM in MiB")
+            p_proxmox.add_argument("--swap", type=int, default=0, help="Swap in MiB")
+            p_proxmox.add_argument("--disk", type=int, default=8, help="Root disk size in GiB")
+        if operation in {"create", "start", "exec"}:
+            p_proxmox.add_argument("--details", "-d", default="", help="Human context for approval")
+            p_proxmox.add_argument("--async", dest="async_request", action="store_true")
+        if operation == "exec":
+            p_proxmox.add_argument("argv", nargs=argparse.REMAINDER,
+                help="Exact guest command arguments after -- (no implicit shell)")
 
     # ── request queue ───────────────────────────────────────────────────
     p_req_status = sub.add_parser("request-status", help="Show queued request status")
@@ -905,6 +952,32 @@ def cli() -> None:
             details=args.details or f"PR: {args.title}",
             async_request=args.async_request,
         )
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        sys.exit(0 if result.get("success") else 1)
+
+    elif args.command.startswith("proxmox-"):
+        operation = args.command.removeprefix("proxmox-")
+        try:
+            if operation == "templates":
+                result = client.proxmox_templates()
+            elif operation == "resources":
+                result = client.proxmox_resources()
+            elif operation == "info":
+                result = client.proxmox_info(args.vmid)
+            elif operation == "create":
+                result = client.proxmox_create(args.vmid, args.template, args.hostname,
+                    cores=args.cores, memory=args.memory, disk=args.disk, swap=args.swap,
+                    details=args.details, async_request=args.async_request)
+            elif operation == "start":
+                result = client.proxmox_start(args.vmid, details=args.details, async_request=args.async_request)
+            else:
+                argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
+                if not argv:
+                    parser.error("proxmox-exec requires a command after --")
+                result = client.proxmox_exec(args.vmid, argv, details=args.details, async_request=args.async_request)
+        except AuthProxyError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            sys.exit(1)
         print(json.dumps(result, indent=2, ensure_ascii=False))
         sys.exit(0 if result.get("success") else 1)
 

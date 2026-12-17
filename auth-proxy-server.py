@@ -71,7 +71,7 @@ log = logging.getLogger("auth-proxy")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.6.0"
 
 # ── Config Loading ───────────────────────────────────────────────────────────
 CONFIG_PATH = Path(__file__).parent.resolve() / "config.yaml"

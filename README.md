@@ -2,8 +2,9 @@
 
 A secure credential gate that sits between an AI agent and any service that needs
 authentication. Holds all credentials (SSH keys, API tokens, service account keys)
-on a dedicated machine and requires explicit Telegram approval before every
-privileged operation.
+on a dedicated machine. Privileged operations require manual approval unless an
+operator-configured conditional policy explicitly permits automatic approval.
+Every automatic decision is announced through the Telegram bot.
 
 ## Architecture
 
@@ -19,7 +20,7 @@ fig graph docs/auth-proxy-architecture.dot --format svg -o docs/auth-proxy-archi
 **Key security properties:**
 
 - Credentials **never leave** the gate machine.
-- The AI agent cannot bypass approval — it doesn't have the keys.
+- The agent cannot change gateway-owned approval policies or access service keys.
 - Each operation shows enough context to make an informed decision.
 - Requests are durable: short-lived clients can reconnect and inspect status/results later.
 - Adding a new service is a single file: subclass `BaseService`, add `@service("name")`.
@@ -35,6 +36,8 @@ fig graph docs/auth-proxy-architecture.dot --format svg -o docs/auth-proxy-archi
 | `github` | `create-repo` | Create a GitHub repository                  |
 | `github` | `create-pr`   | Create a GitHub pull request                |
 | `sudo` | `run` | Run an approved sudo command over SSH on the configured target |
+| `proxmox` | `templates`, `resources`, `info` | Read downloaded templates, node capacity and owned container status |
+| `proxmox` | `create`, `start`, `exec` | Always-manual unprivileged creation/start/guest SSH deployment |
 
 Only SSH git URLs are allowed (`git@github.com:user/repo.git` or `ssh://`).
 The `sudo` service only accepts commands that start with `sudo`; SSH target, user,
@@ -70,16 +73,18 @@ class MyService(BaseService):
         return "..."
 ```
 
-The service is auto-discovered via the `@service` decorator. No other registration needed.
+Import the module in `services/__init__.py`; the `@service` decorator registers it
+when imported. See [policy plugin hooks](docs/approval-policy.md#plugin-api) for
+trusted conditions, prepared command plans, and mandatory-manual actions.
 
 ## Deployment
 
 The proxy runs on a dedicated machine (Proxmox LXC, dedicated VM, Raspberry Pi, etc.)
-with Debian 12 or Ubuntu 22.04+.
+with Debian 12 or Ubuntu 24.04+ (Python 3.11+).
 
 ### Prerequisites
 
-- Debian 12 or Ubuntu 22.04+ machine (1 CPU core, 512 MB RAM is plenty)
+- Debian 12 or Ubuntu 24.04+ (Python 3.11+) machine (1 CPU core, 512 MB RAM is plenty)
 - Internet access (for pip packages and Telegram API)
 - A Telegram bot token from [@BotFather](https://t.me/BotFather)
 - Your Telegram user ID from [@userinfobot](https://t.me/userinfobot)
@@ -258,7 +263,7 @@ services:
 |------------|-------------------------------------------------------------|
 | `telegram` | Sends approval via Telegram with inline buttons (default)   |
 | `console`  | Prompts for approval on stdin (useful for testing)          |
-| `auto`     | Auto-approves all requests (⚠️ only for trusted environments) |
+| `auto`     | Auto-approves eligible actions with Telegram notices; mandatory-manual actions still prompt |
 
 ### Getting Your Telegram User ID
 
@@ -423,10 +428,13 @@ When the AI agent sends an operation:
 ### What the proxy protects against
 
 - **Credential exfiltration:** Keys never leave the Proxmox machine.
-- **Unauthorized operations:** Every operation requires Telegram approval.
+- **Unauthorized operations:** The gateway authenticates requests and owns policy.
+  Mutations require manual approval or an explicit matching operator rule. Proxmox
+  mutations always require manual approval.
 - **Shell injection:** Git parameters are validated and sudo commands are parsed/re-quoted before SSH execution.
 - **MITM:** API token sent as Bearer. Run both on the same VLAN/VPN for extra security.
-- **Bypass via direct access:** The AI agent doesn't have any keys. Even if the agent is compromised, the attacker can't act without approval.
+- **Direct access:** Service keys remain on the gateway. A compromised client can
+  still request actions allowed by policy; narrowly scope automatic rules.
 
 ### What the proxy does NOT protect against
 
@@ -481,7 +489,7 @@ Content-Type: application/json
 ```json
 {
   "status": "ok",
-  "version": "1.4.0",
+  "version": "1.6.0",
   "pending_requests": 0,
   "request_ttl": 14400,
   "approval_timeout": 300,
@@ -516,7 +524,7 @@ Adding a new service is a single file:
 2. Import `BaseService` and `service` from `services`
 3. Subclass `BaseService` and implement the three required methods
 4. Decorate with `@service("your-service-name")`
-5. Restart the proxy
+5. Import the module in `services/__init__.py`, then restart the proxy
 
 Example skeleton:
 
@@ -544,7 +552,8 @@ class MyService(BaseService):
         return f"🔐 *MyService — {action}*\n`{request_id[:16]}…`"
 ```
 
-No other files need changes. The service registers automatically on import.
+The decorator registers the class when its module is imported; add that import
+to `services/__init__.py`. New policy hooks are optional; see docs/approval-policy.md.
 
 ## Development
 
@@ -552,7 +561,8 @@ No other files need changes. The service registers automatically on import.
 # Install
 pip install -r requirements.txt
 
-# Run in auto-approve mode (no Telegram needed)
+# Start a separate development config; use approval.mode: console for manual
+# tests without a Telegram bot. Automatic actions always require bot notices.
 AUTH_PROXY_TOKEN=test-token python auth-proxy-server.py
 
 # Test with client
@@ -570,3 +580,17 @@ AUTH_PROXY_TOKEN=test-token python auth-proxy-server.py
 ## License
 
 MIT
+
+## New policy and Proxmox setup
+
+- [Conditional auto-approval and plugin API](docs/approval-policy.md)
+- [Private GitHub repository/PR rules](docs/github-policy.md)
+- [Proxmox LXC creation, start, SSH deployment, and required operator setup](docs/proxmox.md)
+- [Maintenance review and unresolved behavior decisions](docs/maintenance-review.md)
+
+Use `config.yaml.example` as a reference, not a replacement for live credentials.
+Existing installations must explicitly add `approval.auto_approve` rules to opt in;
+Proxmox is disabled in the example until its dedicated SSH/host/guest setup is done.
+There is no live migration, automatic template download, or implicit container start.
+Running commands cannot be cancelled through the request API; pending/approved
+requests can. Tests never contact production services or create infrastructure.
